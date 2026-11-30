@@ -61,6 +61,20 @@ class OperationalTests(unittest.TestCase):
         if kind=='case':body['expected_last_frame']=row['last_frame']
         body.update(changes);return self.post('/api/operational/'+kind+'/'+row['id']+'/notes',body)
 
+    def test_note_receipt_is_bound_to_author_record_and_original_submission(self):
+        self.rule();self.assertEqual(self.ingest(temp_c=40).status_code,201);case=self.summary()['cases'][0];actor=self.summary()['user_id']
+        reply=self.note('case',case);self.assertEqual(reply.status_code,201);receipt=reply.json()['receipt']
+        self.assertEqual(receipt,dict(format='edgeops-review-note-receipt-v1',kind='case',record_id=case['id'],actor_id=actor,request_key='1'*32,submitted_revision=case['revision'],submitted_last_frame=case['last_frame']))
+        self.assertEqual(self.action('cases',case,'acknowledge').status_code,200);self.assertEqual(self.ingest(1,temp_c=60).status_code,201)
+        retry=self.note('case',case);self.assertEqual(retry.status_code,200);self.assertEqual(retry.json()['receipt'],receipt);self.assertEqual(retry.json()['note_id'],reply.json()['note_id'])
+        self.assertEqual(retry.json()['record_revision'],case['revision']+1);self.assertEqual(receipt['submitted_revision'],case['revision'])
+
+    def test_note_receipts_separate_authors_with_the_same_request_key(self):
+        case,order=self.prepared_order('approved');self.login('admin');first=self.note('order',order);self.assertEqual(first.status_code,201)
+        self.login('reviewer');second=self.note('order',order);self.assertEqual(second.status_code,201)
+        self.assertNotEqual(first.json()['note_id'],second.json()['note_id']);self.assertNotEqual(first.json()['receipt']['actor_id'],second.json()['receipt']['actor_id'])
+        self.assertEqual(first.json()['receipt']['request_key'],second.json()['receipt']['request_key']);self.assertIsNone(first.json()['receipt']['submitted_last_frame'])
+
     def test_review_note_concurrent_retries_append_once_without_changing_case(self):
         self.rule();self.assertEqual(self.ingest(temp_c=40).status_code,201);case=self.summary()['cases'][0]
         with ThreadPoolExecutor(max_workers=2) as pool:replies=list(pool.map(lambda _:self.note('case',case),range(2)))

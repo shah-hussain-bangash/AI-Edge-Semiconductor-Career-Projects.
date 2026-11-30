@@ -461,6 +461,8 @@ def install_routes(app,database,require_user,require_csrf,matches,audit):
             db.execute('BEGIN IMMEDIATE');actor=actor_for(db,request,True)
             row=visible(db,'operational_cases' if kind=='case' else 'operational_orders',identity,actor)
             if kind=='order':present_order(row)
+            confirmation=dict(format='edgeops-review-note-receipt-v1',kind=kind,record_id=row['id'],actor_id=actor['id'],
+                request_key=body.request_key,submitted_revision=body.expected_revision,submitted_last_frame=body.expected_last_frame)
             digest=hashlib.sha256(canonical(body.model_dump()).encode()).hexdigest()
             for saved in db.execute("SELECT id,snapshot_json FROM operational_events WHERE kind=? AND record_id=? AND actor_id=? AND action='review_note_added'",(kind,identity,actor['id'])):
                 try:
@@ -469,7 +471,7 @@ def install_routes(app,database,require_user,require_csrf,matches,audit):
                 except (TypeError,ValueError,AttributeError):raise HTTPException(503,'Saved note receipt unavailable; no duplicate is inferred') from None
                 if previous.get('key')==body.request_key:
                     if previous.get('hash')!=digest:raise HTTPException(409,'Note request key reused with different content')
-                    return dict(note_id=saved['id'],created=False,record_revision=row['revision'],record_state=row['state'],**BOUNDARY)
+                    return dict(note_id=saved['id'],created=False,record_revision=row['revision'],record_state=row['state'],receipt=confirmation,**BOUNDARY)
             if row['revision']!=body.expected_revision:raise HTTPException(409,'Record changed; review it before adding a clarification')
             if kind=='case':
                 if body.expected_last_frame is None:raise HTTPException(422,'A case note requires the displayed matching host frame')
@@ -477,7 +479,7 @@ def install_routes(app,database,require_user,require_csrf,matches,audit):
             saved=dict(row);saved['note_request']=dict(key=body.request_key,hash=digest)
             note_id=event(db,kind,saved,actor,'review_note_added',body.note,audit)
             response.status_code=201
-            return dict(note_id=note_id,created=True,record_revision=row['revision'],record_state=row['state'],**BOUNDARY)
+            return dict(note_id=note_id,created=True,record_revision=row['revision'],record_state=row['state'],receipt=confirmation,**BOUNDARY)
 
     @app.get('/api/operational/{kind}/records')
     def search_records(kind:Literal['case','order'],request:Request,response:Response,

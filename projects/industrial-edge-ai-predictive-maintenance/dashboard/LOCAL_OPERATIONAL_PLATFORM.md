@@ -204,3 +204,10 @@ New approval events retain the reviewed current source context in history and JS
 Alerts and Maintenance offer **Add a review clarification** for the selected accessible record, including resolved, closed and cancelled records. Active operators/administrators can append a note; auditors remain read-only. The event retains its author, timestamp, selected revision and captured context. A clarification does not edit earlier notes, change the record state/revision, renew an approval, reopen a case, alter the frozen work hash or unlock evidence uploads.
 
 Each save requires current record access, CSRF protection and the displayed revision; case notes also require the displayed matching frame. Changed context refuses the new note. Retry uses the original request key/body and returns its saved receipt without appending twice, even after later record changes; reusing a saved key with different content is refused. Pending note text is retained per selected record in the current page. **Review another note** preserves text while explicitly releasing the earlier attempt after checking saved history. Notes and their notifications commit together or roll back together. No external email provider is configured or enabled by this feature.
+
+
+## Confirmation before clearing a clarification draft
+
+Clarification saves return a versioned receipt bound to the record kind/ID, signed-in author, request key and submitted revision/frame. The form checks that receipt and the local review boundary before confirming a save or clearing text. Missing or mismatched receipts remain unconfirmed: the submitted request and typed text are retained for an explicit retry. A retry can return the original receipt after later record changes without appending another note.
+
+If text was edited while an earlier save remained pending, confirmation of the earlier submission preserves those edits as a separate unsaved draft. It does not silently submit them or discard them. The next explicit save creates a new request for the edited draft. This is response matching and idempotency protection, not a digital signature or proof of physical work.
