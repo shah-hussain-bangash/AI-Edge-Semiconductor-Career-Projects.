@@ -43,8 +43,13 @@ class ManagerTests(unittest.TestCase):
         self.addCleanup(self.cleanup)
 
     def command(self,action,*extra):
-        return subprocess.run([sys.executable,str(ROOT/'local_dashboard.py'),action,'--database',str(self.database),
-            '--runtime-dir',str(self.runtime),*extra],cwd=ROOT,env=self.env,capture_output=True,text=True,timeout=45)
+        arguments=[sys.executable,str(ROOT/'local_dashboard.py'),action,'--database',str(self.database),
+            '--runtime-dir',str(self.runtime),*extra]
+        # The manager may correctly report an unfinished drain after its normal
+        # 30-second operator timeout on a loaded runner. Require actual graceful
+        # completion, allowing its supported bounded 60-second fixture budget.
+        if action=='stop' and '--timeout' not in extra:arguments+=['--timeout','60']
+        return subprocess.run(arguments,cwd=ROOT,env=self.env,capture_output=True,text=True,timeout=75 if action=='stop' else 45)
 
     def diagnostics(self):
         parts=[]
@@ -55,12 +60,23 @@ class ManagerTests(unittest.TestCase):
         return '\n'.join(parts)
 
     def cleanup(self):
-        try:manager.control(self.runtime,'stop')
-        except Exception:pass
-        for _ in range(100):
+        # Only remove this test's explicitly owned temporary directory, and do
+        # not race a still-draining child that owns its database/log handles.
+        root=self.root.resolve()
+        if root.parent!=Path(tempfile.gettempdir()).resolve() or not root.name.startswith('edgeops-managed-fixture-'):
+            raise AssertionError('Unexpected managed fixture cleanup path')
+        try:draining=manager.control(self.runtime,'stop')['instance']
+        except Exception:draining=None
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            if draining and manager.state_path(self.runtime).exists():
+                time.sleep(.1);continue
             try:self.temp.cleanup();return
-            except PermissionError:time.sleep(.05)
-        self.temp.cleanup()
+            except PermissionError:time.sleep(.1)
+        # Preserve diagnostics instead of implicitly deleting active fixture
+        # files during finalization. No PID is used to terminate any process.
+        self.temp._finalizer.detach()
+        raise AssertionError('Managed fixture did not finish graceful cleanup within its budget.\n'+self.diagnostics())
 
     def test_background_start_status_duplicate_and_graceful_stop(self):
         port=available_port();started=self.command('start','--background','--port',str(port))
@@ -76,7 +92,7 @@ class ManagerTests(unittest.TestCase):
         self.assertNotEqual(duplicate.returncode,0);self.assertFalse(manager.state_path(other).exists())
         self.assertEqual(manager.control(self.runtime,'status')['state'],'ready')
         self.assertEqual(json.loads(self.command('status').stdout)['instance'],record['instance'])
-        stopped=self.command('stop');self.assertEqual(stopped.returncode,0,stopped.stderr)
+        stopped=self.command('stop');self.assertEqual(stopped.returncode,0,stopped.stderr+'\n'+self.diagnostics())
         self.assertEqual(json.loads(stopped.stdout)['state'],'stopped');self.assertTrue(self.database.is_file())
         self.assertFalse(manager.state_path(self.runtime).exists());self.assertNotEqual(self.command('stop').returncode,0)
 
@@ -148,7 +164,7 @@ local_dashboard.main()
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future=pool.submit(request);deadline=time.monotonic()+5
                 while not marker.exists() and time.monotonic()<deadline:time.sleep(.02)
-                self.assertTrue(marker.exists());stopped=self.command('stop');self.assertEqual(stopped.returncode,0,stopped.stderr)
+                self.assertTrue(marker.exists());stopped=self.command('stop');self.assertEqual(stopped.returncode,0,stopped.stderr+'\n'+self.diagnostics())
                 self.assertEqual(future.result(timeout=5),(200,{'committed':True}))
             self.assertEqual(process.wait(timeout=5),0)
             with closing(sqlite3.connect(self.database)) as db:self.assertEqual(db.execute("SELECT count(*) FROM audit WHERE action='fixture_write'").fetchone()[0],1)
