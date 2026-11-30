@@ -53,7 +53,7 @@ class Action(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     expected_revision: int = Field(strict=True, ge=1)
     note: str = Field(strict=True, min_length=10, max_length=1500)
-    action: Literal['acknowledge','resolve','submit','approve','reject','start','complete','verify','cancel']
+    action: Literal['acknowledge','resolve','submit','approve','reject','start','complete','verify','cancel','reopen']
     evidence_refs: str = Field(strict=True, default='', max_length=1500)
     expected_last_frame: int|None = Field(default=None,strict=True,ge=0,le=9223372036854775807)
 
@@ -385,7 +385,7 @@ def install_routes(app,database,require_user,require_csrf,matches,audit):
     def case_action(identity:str,body:Action,request:Request):
         with database() as db:
             db.execute('BEGIN IMMEDIATE');actor=actor_for(db,request,True);row=visible(db,'operational_cases',identity,actor)
-            transitions={'acknowledge':('open','acknowledged'),'resolve':('acknowledged','resolved')}
+            transitions={'acknowledge':('open','acknowledged'),'resolve':('acknowledged','resolved'),'reopen':('resolved','open')}
             if body.action not in transitions or row['state']!=transitions[body.action][0] or row['revision']!=body.expected_revision:raise HTTPException(409,'Case state or revision changed')
             if body.expected_last_frame is None:raise HTTPException(422,'The displayed last matching host frame is required for case decisions')
             if body.expected_last_frame!=row['last_frame']:raise HTTPException(409,'New matching observation arrived; refresh and review the latest crossing before deciding')

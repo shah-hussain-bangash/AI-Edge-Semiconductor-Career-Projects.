@@ -61,6 +61,49 @@ class OperationalTests(unittest.TestCase):
         if kind=='case':body['expected_last_frame']=row['last_frame']
         body.update(changes);return self.post('/api/operational/'+kind+'/'+row['id']+'/notes',body)
 
+    def test_manual_reopen_preserves_resolution_and_requires_fresh_review(self):
+        case=self.resolved_case();path='/api/operational/case/'+case['id']+'/history'
+        resolution=self.http.get(path).json()['events'][0]
+        reply=self.action('cases',case,'reopen',note='Reopen a fixture decision for an additional human review.')
+        self.assertEqual(reply.status_code,200,reply.text);current=reply.json()['record']
+        self.assertEqual((current['state'],current['revision'],current['last_frame']),('open',case['revision']+1,case['last_frame']))
+        self.assertFalse(reply.json()['physical_work_verified']);self.assertEqual(self.action('cases',current,'resolve',evidence_refs='Cannot skip renewed acknowledgement').status_code,409)
+        history=self.http.get(path).json()['events'];self.assertEqual(history[0]['action'],'reopen');self.assertEqual(history[1],resolution)
+        self.assertEqual(self.action('cases',case,'reopen').status_code,409)
+        self.assertTrue(any('review manually reopened' in x['subject'] for x in self.http.get('/api/operational/notifications').json()['items']))
+
+    def test_manual_reopen_uses_current_scope_csrf_reason_revision_and_frame(self):
+        case=self.resolved_case();self.login('operator');self.assertEqual(self.action('cases',case,'reopen').status_code,404)
+        self.login('auditor');self.assertEqual(self.action('cases',case,'reopen').status_code,403)
+        self.login('admin');self.assertEqual(self.action('cases',case,'reopen',note='').status_code,422)
+        self.assertEqual(self.action('cases',case,'reopen',expected_revision=99).status_code,409)
+        self.assertEqual(self.action('cases',case,'reopen',expected_last_frame=case['last_frame']+1).status_code,409)
+        body=dict(expected_revision=case['revision'],expected_last_frame=case['last_frame'],action='reopen',note='Manual reopening requires the existing CSRF protection.')
+        self.assertEqual(self.post('/api/operational/cases/'+case['id']+'/action',body,False).status_code,403)
+        case=self.post('/api/operational/cases/'+case['id']+'/assign',dict(expected_revision=case['revision'],assignee_id=self.technician,**self.authorization)).json()['record']
+        self.login('operator');self.assertEqual(self.action('cases',case,'reopen').status_code,200)
+
+    def test_concurrent_manual_reopen_has_one_transition(self):
+        case=self.resolved_case()
+        with ThreadPoolExecutor(max_workers=2) as pool:codes=list(pool.map(lambda _:self.action('cases',case,'reopen').status_code,range(2)))
+        self.assertEqual(sorted(codes),[200,409]);current=self.summary()['cases'][0];self.assertEqual(current['revision'],case['revision']+1)
+        events=self.http.get('/api/operational/case/'+case['id']+'/history').json()['events'];self.assertEqual(sum(e['action']=='reopen' for e in events),1)
+
+    def test_manual_and_observation_reopen_race_has_one_transition(self):
+        case=self.resolved_case()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reading=pool.submit(lambda:self.ingest(11,temp_c=60).status_code);manual=pool.submit(lambda:self.action('cases',case,'reopen').status_code)
+            self.assertEqual(reading.result(),201);self.assertIn(manual.result(),(200,409))
+        current=self.summary()['cases'][0];self.assertEqual((current['state'],current['revision'],current['last_frame']),('open',case['revision']+1,11))
+        events=self.http.get('/api/operational/case/'+case['id']+'/history').json()['events'];self.assertEqual(sum(e['action'] in ('reopen','threshold_reobserved') for e in events),1)
+
+    def test_manual_reopen_allows_case_evidence_without_renewing_work_approval(self):
+        case,order=self.prepared_order('approved');self.login('admin');case=self.action('cases',case,'acknowledge').json()['record'];case=self.action('cases',case,'resolve',evidence_refs='Fixture resolution only').json()['record']
+        self.assertEqual(self.action('cases',case,'reopen').status_code,200)
+        reply=self.http.post('/api/operational/evidence/case/'+case['id'],params={'filename':'renewed-review.txt'},content=b'Additional fixture review evidence',headers={'content-type':'text/plain','x-edgeops-csrf':self.http.cookies.get('edgeops_csrf')});self.assertEqual(reply.status_code,201,reply.text)
+        current=self.summary()['orders'][0];self.assertEqual(current['state'],'approved');self.assertEqual(current['case_snapshot_sha256'],order['case_snapshot_sha256'])
+        self.login('operator');self.assertEqual(self.action('orders',order,'start').status_code,409)
+
     def test_note_receipt_is_bound_to_author_record_and_original_submission(self):
         self.rule();self.assertEqual(self.ingest(temp_c=40).status_code,201);case=self.summary()['cases'][0];actor=self.summary()['user_id']
         reply=self.note('case',case);self.assertEqual(reply.status_code,201);receipt=reply.json()['receipt']

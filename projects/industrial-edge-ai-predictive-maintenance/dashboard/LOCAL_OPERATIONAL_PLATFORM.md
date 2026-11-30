@@ -211,3 +211,10 @@ Each save requires current record access, CSRF protection and the displayed revi
 Clarification saves return a versioned receipt bound to the record kind/ID, signed-in author, request key and submitted revision/frame. The form checks that receipt and the local review boundary before confirming a save or clearing text. Missing or mismatched receipts remain unconfirmed: the submitted request and typed text are retained for an explicit retry. A retry can return the original receipt after later record changes without appending another note.
 
 If text was edited while an earlier save remained pending, confirmation of the earlier submission preserves those edits as a separate unsaved draft. It does not silently submit them or discard them. The next explicit save creates a new request for the edited draft. This is response matching and idempotency protection, not a digital signature or proof of physical work.
+
+
+## Reopening a resolved case for human review
+
+Alerts offers **Reopen review** on a resolved case for currently authorized operators/administrators. The normal review note is required as the reason; the displayed revision and last matching host frame must still match inside the write transaction. Reopening changes only the case to open, advances its revision and saves an author/time/context event and inbox notification. Earlier resolution entries remain in history and reports. A repeated or stale request is refused rather than creating another reopening.
+
+Manual reopening does not certify a recurring physical fault, renew work approval, reopen work records, change frozen work hashes, enable policies or authorize equipment. New case evidence can be attached while the case is open under the existing file rules; terminal work-file restrictions remain separate. Existing work linked to an older case revision retains its captured context and follows the existing stale-source guards. If a newer matching reading and a manual reopen arrive together, only the first resolved-to-open transition occurs; refreshed records/history show whether it was manual or observation-driven.
